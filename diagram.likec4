@@ -6,24 +6,62 @@ specification {
   element queue
 }
 model {
-  buyer = person 'Ticket Buyer' { description 'Browses events, purchases tickets and tracks orders.' }
-  admin = person 'Administrator' { description 'Configures flash sales, prices and inventory.' }
-  operator = person 'System Operator' { description 'Monitors capacity, queues and recovery.' }
-  payment = softwareSystem 'Payment Gateway' { description 'External payment processing and verified webhooks.' }
+  buyer = person 'Ticket Buyer' {
+      description 'Browses events, purchases tickets and tracks orders.'
+    }
+  admin = person 'Administrator' {
+      description 'Configures flash sales, prices and inventory.'
+    }
+  operator = person 'System Operator' {
+      description 'Monitors capacity, queues and recovery.'
+    }
+  payment = softwareSystem 'Payment Gateway' {
+      description 'External payment processing and verified webhooks.'
+    }
   ticket = softwareSystem 'Online Ticket Flash Sale System' {
     description 'High-concurrency ticket sales using EDA and CQRS.'
-    client = container 'Web / Mobile Client' { technology 'HTTPS' }
-    gateway = container 'API Gateway' { description 'JWT, CAPTCHA, rate limiting, routing.' }
-    query = container 'Query Service' { description 'Read-side API and status lookup.' }
-    command = container 'Command Service' { description 'Validation and Lua admission.' }
-    readCache = database 'Redis Read Cache' { technology 'Redis' }
-    admission = database 'Redis Admission State' { description 'Provisional inventory, quota and request journal.' technology 'Redis Lua' }
-    stream = queue 'Redis Streams' { description 'Bounded asynchronous event channels.' technology 'Redis Streams' }
-    workers = container 'Order Workers / Conflict Manager' { description 'Idempotent SQL transactions and payment/expiry transitions.' }
-    db = database 'MySQL' { description 'Authoritative orders, stock, quotas and outbox.' technology 'MySQL 8' }
-    relay = container 'Outbox Relay / Expiry Scheduler' { description 'Publishes committed events and due order timeouts.' }
-    projection = container 'Projection Processor' { description 'Applies versioned events and reconciles provisional stock.' }
-    notification = container 'Notification Service' { technology 'WebSocket / polling' }
+    client = container 'Web / Mobile Client' {
+      technology 'HTTPS'
+    }
+    gateway = container 'API Gateway' {
+      description 'JWT, CAPTCHA, rate limiting, routing.'
+    }
+    query = container 'Query Service' {
+      description 'Read-side API and status lookup.'
+    }
+    command = container 'Command Service' {
+      description 'Validation and Lua admission.'
+    }
+    readCache = database 'Redis Read Cache' {
+      technology 'Redis'
+    }
+    admission = database 'Redis Admission State'
+    {
+      description 'Provisional inventory, quota and request journal.'
+      technology 'Redis Lua'
+    }
+    stream = queue 'Redis Streams'
+    {
+      description 'Bounded asynchronous event channels.'
+      technology 'Redis Streams'
+    }
+    workers = container 'Order Workers / Conflict Manager' {
+      description 'Idempotent SQL transactions and payment/expiry transitions.'
+    }
+    db = database 'MySQL'
+    {
+      description 'Authoritative orders, stock, quotas and outbox.'
+      technology 'MySQL 8'
+    }
+    relay = container 'Outbox Relay / Expiry Scheduler' {
+      description 'Publishes committed events and due order timeouts.'
+    }
+    projection = container 'Projection Processor' {
+      description 'Applies versioned events and reconciles provisional stock.'
+    }
+    notification = container 'Notification Service' {
+      technology 'WebSocket / polling'
+    }
     client -> gateway 'HTTPS requests'
     gateway -> query 'Query'
     gateway -> command 'Command'
