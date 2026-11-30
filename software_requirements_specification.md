@@ -1,9 +1,9 @@
 # Software Requirements Specification
 ## For Online Ticket Flash Sale System
 
-Version 1.0 
+Version 1.1 
 Prepared by TangtangYang  
-Univesity of debrecen
+University of Debrecen
 2026-10-23
 
 ## Table of Contents
@@ -46,6 +46,7 @@ Univesity of debrecen
 | Name | Date | Reason For Changes | Version |
 |------|------|--------------------|---------|
 | Student | 2026-10-26 | Initial English draft based on IEEE 830 standard | 0.1 |
+| Project team | 2026-11-30 | Redis Streams selection (ADR-0002); concurrency, synchronization and recovery refinements | 1.1 |
 
 ## 1. Introduction
 
@@ -80,6 +81,8 @@ The Online Ticket Flash Sale System is designed to handle extreme burst traffic 
 2. Architecture Decision Records (ADR) Standard Repository format: https://github.com/architecture-decision-record/architecture-decision-record
 3. Martin Fowler, *Event-Driven Architecture*, https://martinfowler.com/articles/201701-event-driven.html
 4. Martin Fowler, *CQRS Pattern*, https://martinfowler.com/bliki/CQRS.html
+5. Redis Streams documentation: https://redis.io/docs/latest/develop/data-types/streams/
+6. [ADR-0002: Message broker selection](ADR-0002-message-broker-selection.md)
 
 ---
 
@@ -88,7 +91,7 @@ The Online Ticket Flash Sale System is designed to handle extreme burst traffic 
 ### 2.1 Product Perspective
 The system is a greenfield distributed application built to replace traditional monolithic synchronous architectures that fail under flash-sale traffic spikes. It adopts an **Event-Driven Architecture (EDA)** as its primary paradigm, coupled with **Command Query Responsibility Segregation (CQRS)**:
 - **Read Path**: User ticket browsing and inventory checks are served directly by edge CDN and Redis cache clusters, bypassing the primary database to ensure extreme throughput and low latency.
-- **Write Path**: Ticket purchase commands are published as `TicketPurchaseEvent` messages into a high-throughput message queue (Apache Kafka), where asynchronous worker threads process orders and persist data safely.
+- **Write Path**: Ticket purchase commands are published as `TicketPurchaseEvent` messages into a high-throughput message queue (Redis Streams), where asynchronous worker threads process orders and persist data safely.
 
 ### 2.2 Product Functions
 1. **User Authentication & Dynamic Token Distribution**: Expose temporary secure URLs and tokens prior to the flash sale to mitigate bot attacks.
@@ -96,7 +99,7 @@ The system is a greenfield distributed application built to replace traditional 
 3. **Atomic Flash Sale Deduction [CQRS Write / EDA Producer]**: Concurrency-safe stock pre-deduction using Redis Lua scripts.
 4. **Asynchronous Peak Shaving [EDA Event Queue]**: Instantly push purchase events to message queues and return queue status to clients.
 5. **Asynchronous Order Persistence [EDA Consumer]**: Background workers consume events, validate consistency, and persist orders.
-6. **Automatic Timeout Release**: Delay queues automatically return un-paid stock back to inventory after 15 minutes.
+6. **Automatic Timeout Release**: A durable expiry scheduler releases unpaid stock after the 15-minute payment deadline.
 
 ### 2.3 User Characteristics
 1. **General End-Users**: Representing over 99% of traffic, accessing the system simultaneously at flash-sale launch with strict expectations for low response latency.
@@ -107,13 +110,13 @@ The system is a greenfield distributed application built to replace traditional 
 - **Operating System**: Linux (Ubuntu Server 22.04 LTS / RHEL 9)
 - **Containerization & Orchestration**: Docker, Kubernetes (k8s)
 - **Caching Layer**: Redis 7.x Cluster (Primary-Replica & Sharded)
-- **Messaging Middleware**: Apache Kafka 3.x
+- **Messaging Middleware**: Redis Streams (Redis 7.x, persistent command-side deployment)
 - **Persistence Database**: MySQL 8.0 (Primary-Secondary replication with read/write splitting)
 - **Network Environment**: HTTP/2, WebSocket, CDN edge nodes
 
 ### 2.5 Design and Implementation Constraints
-1. **Architectural Constraint**: Must strictly adhere to the EDA + CQRS decoupling pattern, prohibiting synchronous blocking calls on write paths.
-2. **Data Consistency Constraint**: Write paths follow eventual consistency while maintaining absolute zero over-selling.
+1. **Architectural Constraint**: Must strictly adhere to the EDA + CQRS decoupling pattern, keeping database order creation off the synchronous purchase API path; admission may wait for bounded durability confirmation.
+2. **Data Consistency Constraint**: Read projections are eventually consistent; authoritative inventory and order transitions must preserve transactional invariants.
 3. **Security Constraint**: Must incorporate rate limiting, CAPTCHA, and dynamic URL tokens to defend against script scalpers.
 
 ### 2.6 User Documentation
@@ -139,7 +142,7 @@ The system is a pure software distributed architecture with no dedicated hardwar
 
 ### 3.3 Software Interfaces
 1. **Redis API**: Executing Lua scripts for atomic in-memory stock management and cache queries.
-2. **Kafka Produce/Consume API**: Publishing and subscribing to `TicketPurchaseEvent` streams.
+2. **Redis Streams API (XADD, XREADGROUP, XACK, XAUTOCLAIM)**: Publishing and subscribing to `TicketPurchaseEvent` streams.
 3. **Third-Party Payment API**: RESTful over HTTPS for payment status transactions.
 
 ### 3.4 Communications Interfaces
@@ -170,17 +173,17 @@ The system is a pure software distributed architecture with no dedicated hardwar
 - **FR-2.1**: The system shall pre-heat all ticket details and inventory counts into Redis cache clusters, ensuring read requests do not hit relational databases.
 - **FR-2.2**: The system shall deploy Bloom Filters to prevent invalid requests from penetrating to the database (cache penetration defense).
 - **FR-2.3**: The system shall enable local in-memory secondary caching (e.g., Caffeine) for hot keys to mitigate hot-key breakdown issues.
-- **FR-2.4**: Upon inventory mutation, the system shall asynchronously invalidate or update caches via Pub/Sub mechanisms to guarantee read model consistency.
+- **FR-2.4**: Inventory mutations shall propagate via versioned durable events and cache invalidation; missed updates shall be recovered by replay or reconciliation.
 
 **System Feature 3: Asynchronous Flash Sale Order Placement and Peak Shaving [EDA Write Path]**  
 **Priority**: High  
 **Description**: Process click-to-purchase commands via in-memory atomic deduction and queue events for asynchronous peak shaving.  
 **Functional Requirements**:
-- **FR-3.1**: Upon receiving a purchase request, the system shall invoke a Redis Lua script to validate and pre-deduct inventory atomically in memory.
-- **FR-3.2**: If memory deduction succeeds, the system shall instantly construct a `TicketPurchaseEvent` and publish it to the Kafka message queue.
-- **FR-3.3**: Upon event publication, the system shall immediately return a "Request Accepted, Queueing" response to the client within 50 ms.
-- **FR-3.4**: Background worker processes shall subscribe to Kafka topics, consuming purchase events asynchronously and sequentially to execute database order creation and stock deduction.
-- **FR-3.5**: The system shall guarantee idempotency through database composite unique constraints (e.g., `User_ID + Activity_ID`), completely preventing duplicate purchases and over-selling.
+- **FR-3.1**: Redis Lua shall validate eligibility, request identity, quantity, remaining stock and active user quota before pre-reserving inventory; all involved keys shall share a hash slot in cluster mode.
+- **FR-3.2**: The admission script shall coordinate reservation and XADD of a TicketPurchaseEvent in Redis Streams, checking preconditions and handling partial script failures. Uncertain outcomes shall be reconciled using the same request ID.
+- **FR-3.3**: On successful admission and configured durability confirmation, return HTTP 202 with request ID and Queueing status; target P99 under 50 ms. Queueing is not an order confirmation. On uncertainty, return a recoverable status and allow lookup by request ID.
+- **FR-3.4**: Workers shall consume Redis Streams through consumer groups, commit order creation and conditional stock/quota updates in MySQL before XACK, and recover stale pending messages using XAUTOCLAIM. Completion order may differ from stream order.
+- **FR-3.5**: Each logical purchase shall have a unique request ID. MySQL shall enforce uniqueness, conditional stock updates and an atomic user/activity quota check in one transaction. The maximum is two tickets per user/activity, including active reservations and paid tickets; cancelled reservations release quota.
 - **FR-3.6**: Upon worker processing completion, the system shall asynchronously push success/failure notifications to clients via WebSocket.
 
 **System Feature 4: Order Lifecycle Management and Automatic Stock Release**  
@@ -189,8 +192,8 @@ The system is a pure software distributed architecture with no dedicated hardwar
 **Functional Requirements**:
 - **FR-4.1**: Upon successful purchase reservation, the system shall generate a pending payment order and initiate a 15-minute countdown timer.
 - **FR-4.2**: If payment is completed within 15 minutes, the system shall update order status to "Paid" and trigger electronic ticket generation events.
-- **FR-4.3**: If payment is overdue past 15 minutes, the system delay queue shall trigger an `OrderTimeoutEvent`.
-- **FR-4.4**: Upon receiving timeout events, workers shall cancel orders and restock the pre-deducted inventory back into Redis and MySQL.
+- **FR-4.3**: A durable expiry scheduler shall find pending orders at or after their 15-minute deadline and publish an idempotent OrderTimeoutEvent; a Redis sorted set may accelerate scheduling but is not the sole recovery record.
+- **FR-4.4**: Workers shall atomically transition eligible pending orders to Expired and release stock/quota once in MySQL, with a transactional outbox event for Redis synchronization. Payment and expiry shall compete through conditional state transitions; late captured payments shall be reconciled/refunded.
 
 ---
 
@@ -202,8 +205,8 @@ The system is a pure software distributed architecture with no dedicated hardwar
 - **NFR-PER-3 (Scalability)**: Message queue consumer workers must support dynamic horizontal scaling (HPA) based on queue backlog metrics.
 
 ### 5.2 Safety Requirements
-- **NFR-SAF-1 (Zero Over-selling)**: Under any concurrency level, the total sum of successfully sold orders in the database must never exceed the pre-defined total inventory limit (0% over-selling rate).
-- **NFR-SAF-2 (Fault Isolation)**: Database outages or high latencies must not impede Kafka message queue ingestion of purchase events, isolating write caches from read caches.
+- **NFR-SAF-1 (Zero Over-selling)**: For each inventory bucket, confirmed active reservations plus paid ticket quantities must never exceed configured inventory; this is a safety invariant, not a measured result.
+- **NFR-SAF-2 (Fault Isolation)**: Temporary database outages shall not block Redis Streams admission while safe bounded capacity remains. When capacity, durability or stock integrity is uncertain, reject new admissions and recover without overselling.
 
 ### 5.3 Security Requirements
 - **NFR-SEC-1 (Data Transmission Security)**: All external API communications must enforce TLS 1.3 protocol encryption.
@@ -211,7 +214,7 @@ The system is a pure software distributed architecture with no dedicated hardwar
 
 ### 5.4 Software Quality Attributes
 - **NFR-QUA-1 (Availability)**: Overall system availability during flash sale peaks must be no less than $99.99\%$.
-- **NFR-QUA-2 (Consistency)**: Data synchronization delay between CQRS read and write paths must complete within $3\text{ seconds}$.
+- **NFR-QUA-2 (Consistency)**: Under the specified healthy-load test, committed inventory changes must reach the CQRS read projection within $3\text{ seconds}$.
 - **NFR-QUA-3 (Maintainability)**: Core components must be fully decoupled via messaging middleware, ensuring storage layer or business logic modifications do not impact event producers.
 
 ### 5.5 Business Rules
@@ -243,23 +246,32 @@ The system is a pure software distributed architecture with no dedicated hardwar
 
 ```mermaid
 flowchart TD
-    subgraph Client Layer
-        User[User Client]
-    end
+    U[Web and Mobile Clients] --> G[API Gateway]
+    G -->|Query| Q[Query Service]
+    Q --> RC[(Redis Read Projection)]
+    Q -. Bounded cache refill .-> D[(MySQL Primary)]
+    G -->|Command| C[Command Admission Service]
+    C --> L[Redis Lua: quota and stock admission]
+    L --> S[(Redis Streams)]
+    S --> W[Order Workers and Conflict Manager]
+    W -->|Atomic transaction| D
+    D --> O[Transactional Outbox Relay]
+    O --> S
+    S --> P[Projection Consumer]
+    P --> RC
+    P --> L
+    S --> N[Notification Consumer]
+    N --> U
+    T[Durable Expiry Scheduler] --> S
+    PG[Payment Gateway] --> C
+```
 
-    subgraph CQRS Read Path [CQRS Read Path - High Throughput]
-        User -->|1. Query Ticket Read Request| Gateway[API Gateway]
-        Gateway -->|2. Check Cache| Redis[Redis Cluster Cache Layer]
-        Redis -- Cache Hit --> User
-        Redis -. Cache Miss .-> DB_Read[(MySQL Slave Read DB)]
-        DB_Read -. Asynchronous Refresh .-> Redis
-    end
+See [Software Architecture Design](software_architecture_design.md) for deployment, failure handling and the full traceability matrix.
 
-    subgraph CQRS Write Path & EDA [CQRS Write Path & Event-Driven Shaving]
-        User -->|3. Click Flash Sale Command| DynamicToken[Token & Rate Limit Verification]
-        DynamicToken -->|4. Lua Atomic Stock Deduction| Redis
-        Redis -->|5. Publish Purchase Event on Success| Kafka[Kafka Message Queue Topic]
-        Kafka -->|6. Asynchronous Subscription & Consumption| Worker[Worker Consumer Cluster]
-        Worker -->|7. Persist Order Creation| DB_Write[(MySQL Master Write DB)]
-        Worker -->|8. WebSocket Queue Completion Notice| User
-    end
+## Appendix C: To Be Determined List
+
+- Benchmark hardware, request mix, burst window, durability policy and test duration.
+- Availability measurement window and recovery point/time objectives (RPO/RTO).
+- Exact fairness policy across admission shards; global FIFO is not promised.
+- Approval of the proposed clarification that active reservations count toward the two-ticket quota.
+- Validate 100,000 read QPS, 50,000 event TPS, P99 <50 ms and healthy projection lag <=3 s; these remain targets, not observed measurements.
