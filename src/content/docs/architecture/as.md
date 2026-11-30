@@ -25,4 +25,4 @@ A fully synchronous design risks database contention during bursts. A full micro
 
 Memory pressure, hot activity shards, asynchronous delivery, eventual read consistency and Redis durability limitations require explicit controls. The final architecture is a proposal, not proof of achieved throughput.
 
-[Full software architecture design](/Computer_Architecture/architecture/design/) · [Architecture defense](/Computer_Architecture/defense/architecture-defense/)
+[Full software architecture design](/Computer_Architecture/architecture/design/)

@@ -7,7 +7,6 @@ Current architecture: **EDA (broker topology) + CQRS + Redis Streams + Redis Lua
 - [Software Requirements Specification v1.1](software_requirements_specification.md)
 - [ADR-0002 — Redis Streams selection](ADR-0002-message-broker-selection.md)
 - [Software Architecture Design v1.1](software_architecture_design.md) — diagrams, concurrency, synchronization, scale, failures and SRS traceability.
-- [Architecture Defense](architecture_defense.md) — presentation script and exam Q&A.
 
 ## Historical documents
 
@@ -18,7 +17,7 @@ The repository documents a proposed architecture, not verified implementation re
 
 ## Documentation website
 
-Astro Starlight documentation (Requirements, Architecture, Diagrams, Decision Records, Exam Defense), inspired by the University of Debrecen GreenGrant reference site's organization. C4 diagrams are generated using LikeC4. The build synchronizes the root Markdown documents, so they remain the source of truth.
+Astro Starlight documentation (Requirements, Architecture, Diagrams, Decision Records), inspired by the University of Debrecen GreenGrant reference site's organization. C4 diagrams are generated using LikeC4. The build synchronizes the root Markdown documents, so they remain the source of truth.
 
 ```bash
 npm install

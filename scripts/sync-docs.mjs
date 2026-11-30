@@ -1,4 +1,4 @@
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 const docs = [
@@ -6,9 +6,10 @@ const docs = [
   ['software_architecture_design.md','architecture/design.md','Full Software Architecture Design'],
   ['ADR-0001-architectural-pattern-selection.md','adrs/01-architecture-style.md','ADR-0001 — Original Architecture Selection'],
   ['ADR-0002-message-broker-selection.md','adrs/02-message-broker.md','ADR-0002 — Redis Streams'],
-  ['architecture_defense.md','defense/architecture-defense.md','Architecture Defense'],
 ];
 const routes = Object.fromEntries(docs.map(([file, dest]) => [file, '/Computer_Architecture/' + dest.replace(/\.md$/, '') + '/']));
+// Remove any locally generated legacy defense page before building.
+await rm('src/content/docs/defense/architecture-defense.md', { force: true });
 const charts = [];
 const diagramTitles = ["CQRS Read/Write Flow","Logical Architecture","Concurrent Purchase — Last Ticket","Order Lifecycle","Deployment and Scalability"];
 for (const [source, dest, title] of docs) {

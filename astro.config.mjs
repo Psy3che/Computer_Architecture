@@ -18,7 +18,6 @@ export default defineConfig({
         { label: 'Architecture', items: [{ label: 'Architectural Characteristics', slug: 'architecture/ac' }, { label: 'Architecturally Significant Requirements', slug: 'architecture/asr' }, { label: 'Selected Architecture Style', slug: 'architecture/as' }, { label: 'Full Architecture Design', slug: 'architecture/design' }] },
         { label: 'Diagrams', items: [{ label: 'System Context', slug: 'diagrams/system-context' }, { label: 'Container Diagram', slug: 'diagrams/container' }, { label: 'Concurrency & Data Flow', slug: 'diagrams/flows' }] },
         { label: 'Decision Records', items: [{ label: 'ADR-0001 · Original Selection', slug: 'adrs/01-architecture-style' }, { label: 'ADR-0002 · Redis Streams', slug: 'adrs/02-message-broker' }] },
-        { label: 'Exam Defense', items: [{ label: 'Architecture Defense', slug: 'defense/architecture-defense' }] },
       ],
     }),
     react(),
