@@ -1,0 +1,23 @@
+{
+  "name": "ticket-flash-sale-docs",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/sync-docs.mjs && astro dev",
+    "build": "node scripts/sync-docs.mjs && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "0.38.2",
+    "@astrojs/react": "5.0.4",
+    "astro": "6.0.1",
+    "likec4": "1.56.0",
+    "react": "19.2.5",
+    "react-dom": "19.2.5",
+    "sharp": "^0.34.2",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "mermaid": "^11.4.0"
+  }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.astro/
+.env
+src/content/docs/requirements/ticket_srs.md
+src/content/docs/architecture/design.md
+src/content/docs/adrs/01-architecture-style.md
+src/content/docs/adrs/02-message-broker.md
+src/content/docs/defense/architecture-defense.md
+src/content/docs/diagrams/flows.mdx

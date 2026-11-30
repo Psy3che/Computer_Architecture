@@ -15,3 +15,15 @@ Current architecture: **EDA (broker topology) + CQRS + Redis Streams + Redis Lua
 - [Original presentation PDF](Online_Ticket_Booking_Architecture.pdf) and [PPTX](Online_Ticket_Booking_Architecture.pptx): historical Kafka-era slides; do not use as the current design without revision.
 
 The repository documents a proposed architecture, not verified implementation results. Performance targets remain subject to testing.
+
+## Documentation website
+
+Astro Starlight documentation (Requirements, Architecture, Diagrams, Decision Records, Exam Defense), inspired by the University of Debrecen GreenGrant reference site's organization. C4 diagrams are generated using LikeC4. The build synchronizes the root Markdown documents, so they remain the source of truth.
+
+```bash
+npm install
+npm run dev
+npm run build
+```
+
+GitHub Pages intended URL: https://psy3che.github.io/Computer_Architecture/ (requires Pages configured for GitHub Actions and successful deployment).

@@ -1,0 +1,17 @@
+---
+interface Props { source: string; }
+const {source}=Astro.props;
+---
+<div class="diagram-wrap"><pre class="mermaid-chart">{source}</pre></div>
+<script>
+  import mermaid from 'mermaid';
+  async function render() {
+    const nodes = document.querySelectorAll<HTMLElement>('.mermaid-chart:not([data-processed])');
+    if (!nodes.length) return;
+    mermaid.initialize({startOnLoad:false, securityLevel:'strict', theme:document.documentElement.dataset.theme==='dark'?'dark':'default'});
+    await mermaid.run({nodes:Array.from(nodes)});
+  }
+  render().catch(console.error);
+  document.addEventListener('astro:page-load',()=>{ render().catch(console.error); });
+</script>
+<style>.diagram-wrap{overflow:auto;border:1px solid var(--sl-color-gray-5);border-radius:.7rem;padding:1rem;margin:1rem 0}.diagram-wrap pre{margin:0;background:transparent}.diagram-wrap :global(svg){max-width:100%;height:auto}</style>

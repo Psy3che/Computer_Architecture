@@ -1,0 +1,35 @@
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+
+const docs = [
+  ['software_requirements_specification.md','requirements/ticket_srs.md','Software Requirements Specification'],
+  ['software_architecture_design.md','architecture/design.md','Full Software Architecture Design'],
+  ['ADR-0001-architectural-pattern-selection.md','adrs/01-architecture-style.md','ADR-0001 — Original Architecture Selection'],
+  ['ADR-0002-message-broker-selection.md','adrs/02-message-broker.md','ADR-0002 — Redis Streams'],
+  ['architecture_defense.md','defense/architecture-defense.md','Architecture Defense'],
+];
+const routes = Object.fromEntries(docs.map(([file, dest]) => [file, '/Computer_Architecture/' + dest.replace(/\.md$/, '') + '/']));
+const charts = [];
+for (const [source, dest, title] of docs) {
+  let body = await readFile(source, 'utf8');
+  body = body.replace(/^# .+\r?\n/, '');
+  // Starlight provides a heading-based on-page table of contents.
+  if(source==='software_requirements_specification.md') body=body.replace(/## Table of Contents[\s\S]*?<!-- TOC -->\s*/, '');
+  body = body.replace(/\]\(([^)#]+\.md)(#[^)]*)?\)/g,(m,file,anchor='') => routes[file] ? ']('+routes[file]+anchor+')' : m);
+  body = body.replace(/\$([^$\n]+)\$/g, (m, formula) => formula.replace(/\\text\{([^}]+)\}/g,' $1').replace(/\\%/g,'%').replace(/P_\{99\}/g,'P99').replace(/\\,/g,' '));
+  body=body.replace(/```mermaid\s*\n([\s\S]*?)```/g, (m, graph) => {
+    const id = 'diagram-'+(charts.length+1);
+    charts.push({id,source,graph});
+    return '[Open rendered diagram](/Computer_Architecture/diagrams/flows/#'+id+')\n\n'+m.replace('mermaid','text');
+  });
+  const path='src/content/docs/'+dest;
+  await mkdir(dirname(path),{recursive:true});
+  await writeFile(path,'---\ntitle: '+JSON.stringify(title)+'\n---\n\n'+body);
+}
+const flowPath='src/content/docs/diagrams/flows.mdx';
+await mkdir(dirname(flowPath),{recursive:true});
+let flow='---\ntitle: Concurrency and Data Flow\n---\n\nimport Mermaid from "../../../components/Mermaid.astro";\n\nThese diagrams are generated from the current SRS and design documents.\n';
+for(const chart of charts) {
+  flow+='\n## '+chart.id+'\n\nSource: '+chart.source+'\n\n<Mermaid source={'+JSON.stringify(chart.graph)+'} />\n';
+}
+await writeFile(flowPath,flow);

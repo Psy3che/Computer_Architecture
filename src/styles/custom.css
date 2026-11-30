@@ -1,0 +1,13 @@
+:root {
+  --sl-color-accent-low: #dce8fa;
+  --sl-color-accent: #1d5bc6;
+  --sl-color-accent-high: #153c79;
+}
+:root[data-theme='dark'] {
+  --sl-color-accent-low: #122a4b;
+  --sl-color-accent: #78a7ff;
+  --sl-color-accent-high: #c4d9ff;
+}
+.hero .tagline { max-width: 39rem; }
+.hero h1 { letter-spacing: -.045em; }
+.sl-markdown-content table { font-size: .89rem; }
