@@ -1,0 +1,107 @@
+---
+title: Scalability, Synchronization and Concurrency
+description: System behavior under 1,000, 10,000 and 1,000,000 users, with scaling, synchronization and conflict resolution.
+---
+
+import Mermaid from '../../../components/Mermaid.astro';
+
+This chapter explains how the proposed EDA + CQRS architecture responds to different traffic levels while protecting limited ticket inventory.
+
+## 1. How does the system behave at different user counts?
+
+Assume each user sends two query requests and one purchase attempt within a 20-second burst. These are average incoming request rates, not measured system capacity.
+
+| Concurrent users | Query requests/s | Purchase attempts/s | Deployment strategy |
+| ---: | ---: | ---: | --- |
+| 1,000 | 100 | 50 | Small API deployment, separate read cache and command Redis, small worker pool |
+| 10,000 | 1,000 | 500 | Load balancing, API replicas, Redis replication and more workers |
+| 1,000,000 | 100,000 | 50,000 | Independent API clusters, partitioned Redis Streams, scalable workers and bounded admission |
+
+### 1,000 users
+
+Users browse cached ticket information and submit purchase requests. Redis checks inventory and queues eligible requests. A small worker pool processes orders in MySQL. A simple deployment is a reasonable starting point for a prototype, but production availability requires redundancy.
+
+### 10,000 users
+
+Add stateless API replicas behind a load balancer. Increase the query cache capacity and worker pool if monitoring shows higher demand. Redis consumer groups distribute purchase events across workers. MySQL remains responsible for confirming stock and orders.
+
+### 1,000,000 users
+
+Use independently scaled query and command APIs, partitioned Redis Streams and inventory buckets, preheated read caches and a larger worker pool. Apply rate limits, a waiting room or backpressure when capacity is reached. Only eligible requests with provisional inventory and sufficient queue capacity enter the queue; other requests are rejected or asked to retry.
+
+For example, if all 50,000 purchase attempts per second were admitted for 20 seconds and workers processed 10,000 per second, the backlog would reach 800,000 events and take another 80 seconds to drain. This is a hypothetical upper-bound scenario under those assumptions, not a capacity claim. Limited inventory and admission controls normally reduce the number of admitted requests.
+
+:::note[Performance targets, not benchmark results]
+The SRS targets 100,000 read QPS, 50,000 event ingestions/s and purchase ingestion P99 below 50 ms. Actual capacity, queue size and hardware requirements must be verified by load testing.
+:::
+
+## 2. How is scalability achieved?
+
+<Mermaid source={"flowchart TD\n  U[Users] --> LB[CDN and Load Balancer]\n  LB --> Q[Query API replicas]\n  LB --> C[Command API replicas]\n  Q --> RC[(Read Redis and local cache)]\n  C --> A[Redis Lua admission]\n  A --> S[(Partitioned Redis Streams)]\n  S --> W[Scalable Worker Pool]\n  W --> DB[(MySQL authoritative)]\n  M[Queue lag and DB metrics] -. Scaling control .-> W"} />
+
+**Purpose:** Show how the read path and purchase-processing path can scale independently.
+
+**How it works:** A load balancer distributes requests across API replicas. CQRS separates queries from commands. Redis Streams buffers admitted purchase events, and workers process them at a rate MySQL can safely handle.
+
+| Mechanism | What it does |
+| --- | --- |
+| Horizontal scaling | Add API or worker replicas instead of redesigning the system. |
+| Load balancing | Distribute incoming requests across stateless API replicas. |
+| CQRS | Increase query capacity without increasing order-processing capacity unnecessarily. |
+| Sharding | Partition activities and streams. A hot activity may use disjoint inventory buckets with fixed stock allocations. |
+| Autoscaling | Scale workers using queue lag and oldest pending age, subject to database capacity. |
+| Backpressure | Bound queue size and reject or delay admission when resources are saturated. |
+
+Adding workers does not automatically increase database throughput. MySQL capacity and hot inventory rows can still limit performance. Global user quotas remain transactionally enforced in MySQL.
+
+**SRS:** NFR-PER-1, NFR-PER-2, NFR-PER-3, NFR-SAF-2.
+
+## 3. How is data synchronized?
+
+Suppose 100 tickets are available and a buyer successfully reserves one ticket. MySQL commits the order and authoritative available stock becomes 99. The read cache may briefly display 100.
+
+<Mermaid source={"flowchart TD\n  D[(MySQL: stock changes from 100 to 99)] --> O[Transactional Outbox Relay]\n  O --> S[(Redis Streams)]\n  S --> P[Projection Processor]\n  P --> R[(Read Cache: stock becomes 99)]\n  P --> A[Reconcile provisional reservations]"} />
+
+**Purpose:** Show how a committed stock change reaches the read cache.
+
+**How it works:** The MySQL transaction stores the order, inventory update and outbox event together. The outbox relay publishes the event to Redis Streams. The projection processor consumes it, updates the read cache to 99 and reconciles provisional stock without deducting the same reservation twice.
+
+This is **eventual consistency**: the read model may be temporarily stale, but the purchase path always revalidates stock. Version numbers prevent older events from overwriting newer values. Failed or missing updates are retried or reconciled against MySQL.
+
+The SRS requires committed inventory changes to reach the read projection within three seconds under healthy test conditions. During an outage, the system marks stale data and recovers by replay or reconciliation.
+
+**SRS:** FR-2.4, NFR-QUA-2, FR-4.4.
+
+## 4. How are concurrent conflicts resolved?
+
+Suppose two buyers request the last available ticket at the same time. Only one can reserve it in normal operation.
+
+<Mermaid source={"sequenceDiagram\n  participant A as Buyer A\n  participant B as Buyer B\n  participant R as Redis Lua and Streams\n  participant W as Worker\n  participant D as MySQL\n  A->>R: Buy 1 ticket\n  B->>R: Buy 1 ticket\n  R->>R: Reserve last ticket and append event\n  R-->>A: 202 Queueing after durability check\n  R-->>B: Sold out for now\n  W->>R: XREADGROUP\n  W->>D: Check stock and quota, create order and outbox\n  D-->>W: Commit\n  W->>R: XACK"} />
+
+**Purpose:** Show how the system prevents two buyers from receiving the same remaining ticket.
+
+**How it works:** Redis Lua checks stock and quota atomically, reserves the last ticket for Buyer A and appends the event. Buyer B sees no provisional stock. A receives HTTP 202 Queueing, not a confirmed order. The worker reads the event, commits the final conditional stock/quota update and order in MySQL, and acknowledges the message only after commit.
+
+| Protection | Why it matters |
+| --- | --- |
+| Redis Lua atomic operation | Prevents competing requests from interleaving their provisional stock checks and deductions. |
+| MySQL transaction | Enforces authoritative inventory and the two-ticket quota even if Redis state is uncertain. |
+| Unique request ID and idempotency | Prevents duplicate orders or double deductions when an event is delivered again. |
+| XACK after commit | Allows unacknowledged messages to be reclaimed using XAUTOCLAIM after a worker failure. |
+
+Payment and expiry also use conditional state transitions on the same MySQL order row. An unpaid order expires after 15 minutes; stock is released only once. Late captured payments for expired orders are reconciled or refunded.
+
+**SRS:** FR-3.1–3.5, FR-4.1–4.4, BR-1, BR-2, NFR-SAF-1.
+
+## 5. Requirement traceability and validation
+
+| Question | SRS requirements | Proposed test |
+| --- | --- | --- |
+| Can the system scale? | NFR-PER-1/2/3 | Test three workload levels, measure throughput, P99 and queue lag. |
+| Can data stay synchronized? | FR-2.4, NFR-QUA-2 | Measure projection lag; replay duplicate and out-of-order events. |
+| Can the system prevent overselling? | FR-3.1–3.5, NFR-SAF-1, BR-1 | Concurrent last-ticket and repeated request tests. |
+| Can the system recover? | NFR-SAF-2, FR-4.3/4.4 | Simulate worker or database failure and payment/expiry races. |
+
+The design prioritizes inventory correctness over unlimited admission. All validation tests are proposed; no performance results are claimed.
+
+[Full architecture design](/Computer_Architecture/architecture/design/) · [Software Requirements Specification](/Computer_Architecture/requirements/ticket_srs/) · [ADR-0002: Redis Streams](/Computer_Architecture/adrs/02-message-broker/)
