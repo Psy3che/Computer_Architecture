@@ -9,4 +9,8 @@ Shows the logical containers and their synchronous and asynchronous relationship
 
 <LikeC4View viewId="l2_containers" />
 
+**Purpose:** Show the main internal components and how they communicate.
+
+**How it works:** The API gateway routes queries to the read cache and purchases to the command service. Redis Lua reserves stock and Redis Streams queues requests. Workers commit orders in MySQL; the projection and notification services update data and inform buyers.
+
 [Full architecture design](/Computer_Architecture/architecture/design/)

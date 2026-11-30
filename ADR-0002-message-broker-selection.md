@@ -2,6 +2,7 @@
 
 **Status:** Accepted (design decision; implementation and benchmarks pending)  
 **Date:** 2026-11-30  
+**Recorded by:** TangTangYang  
 **Related:** [ADR-0001](ADR-0001-architectural-pattern-selection.md); supersedes only its message-broker technology decision. EDA and CQRS remain in force. ADR-0001 is retained unchanged as historical evidence.
 
 ## Context

@@ -10,6 +10,7 @@ const docs = [
 ];
 const routes = Object.fromEntries(docs.map(([file, dest]) => [file, '/Computer_Architecture/' + dest.replace(/\.md$/, '') + '/']));
 const charts = [];
+const diagramTitles = ["CQRS Read/Write Flow","Logical Architecture","Concurrent Purchase — Last Ticket","Order Lifecycle","Deployment and Scalability"];
 for (const [source, dest, title] of docs) {
   let body = await readFile(source, 'utf8');
   body = body.replace(/^# .+\r?\n/, '');
@@ -17,9 +18,9 @@ for (const [source, dest, title] of docs) {
   if(source==='software_requirements_specification.md') body=body.replace(/## Table of Contents[\s\S]*?<!-- TOC -->\s*/, '');
   body = body.replace(/\]\(([^)#]+\.md)(#[^)]*)?\)/g,(m,file,anchor='') => routes[file] ? ']('+routes[file]+anchor+')' : m);
   body = body.replace(/\$([^$\n]+)\$/g, (m, formula) => formula.replace(/\\text\{([^}]+)\}/g,' $1').replace(/\\%/g,'%').replace(/P_\{99\}/g,'P99').replace(/\\,/g,' '));
-  body=body.replace(/```mermaid\s*\n([\s\S]*?)```/g, (m, graph) => {
+  body=body.replace(/```mermaid\s*\n([\s\S]*?)```(?:\s*\n\n\*\*Purpose:\*\* ([^\n]+)\n\n\*\*How it works:\*\* ([^\n]+))?/g, (m, graph, purpose, operations) => {
     const id = 'diagram-'+(charts.length+1);
-    charts.push({id,source,graph});
+    charts.push({id,source,graph,title:diagramTitles[charts.length] || id,purpose,operations});
     return '[Open rendered diagram](/Computer_Architecture/diagrams/flows/#'+id+')\n\n'+m.replace('mermaid','text');
   });
   const path='src/content/docs/'+dest;
@@ -30,6 +31,9 @@ const flowPath='src/content/docs/diagrams/flows.mdx';
 await mkdir(dirname(flowPath),{recursive:true});
 let flow='---\ntitle: Concurrency and Data Flow\n---\n\nimport Mermaid from "../../../components/Mermaid.astro";\n\nThese diagrams are generated from the current SRS and design documents.\n';
 for(const chart of charts) {
-  flow+='\n## '+chart.id+'\n\nSource: '+chart.source+'\n\n<Mermaid source={'+JSON.stringify(chart.graph)+'} />\n';
+  flow+='\n## '+chart.id+'\n\n**'+chart.title+'**\n\n<Mermaid source={'+JSON.stringify(chart.graph)+'} />\n';
+  if (chart.purpose) flow+='\n**Purpose:** '+chart.purpose+'\n';
+  if (chart.operations) flow+='\n**How it works:** '+chart.operations+'\n';
+  flow+='\nSource: '+chart.source+'\n';
 }
 await writeFile(flowPath,flow);

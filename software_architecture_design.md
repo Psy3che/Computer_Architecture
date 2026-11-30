@@ -52,6 +52,11 @@ flowchart LR
     S --> DL[(Dead-letter stream)]
 ```
 
+**Purpose:** Show how the main components work together.
+
+**How it works:** The gateway separates reads and purchases. Redis checks stock and queues accepted requests. Workers create orders in MySQL. The outbox and projection processor synchronize data; payment, expiry and notification components handle the remaining workflow.
+
+
 Solid edges show normal communication; dotted edges are bounded refill or recovery. A webhook is acknowledged only after durable acceptance; the provider is retried/reconciled if acceptance fails. Gateway and workers export queue lag, memory, latency, error and inventory metrics.
 
 ## 4. Component responsibilities and contracts
@@ -94,6 +99,11 @@ sequenceDiagram
     W->>R: XACK
 ```
 
+**Purpose:** Show how two buyers compete for the last ticket without overselling.
+
+**How it works:** Redis Lua reserves the ticket for A and rejects B because no provisional stock remains. A receives a queueing response, not a confirmed order. The worker reads the event (XREADGROUP), commits the order and stock/quota changes in MySQL, then acknowledges the message (XACK).
+
+
 Lua isolates admission operations. Validate all keys and types before mutation; errors do not roll back earlier writes. Record request intent, reconcile partial operations and use the same request ID after a timeout. Stock and quota keys plus stream use a shared activity hash tag. No global FIFO guarantee: consumer groups distribute work and completion can be reordered. If a business rule requires strict fairness, define an admission sequence and single ordered processor per inventory bucket or explicitly accept bounded fairness trade-offs.
 
 ### Authoritative transaction and invariants
@@ -119,6 +129,11 @@ stateDiagram-v2
     TicketIssued --> [*]
 ```
 
+**Purpose:** Show how an order changes state from queueing to completion.
+
+**How it works:** An accepted request becomes a pending payment order after MySQL commits. Verified payment leads to ticket issuance. If the payment deadline passes first, the order expires and inventory is released. Invalid requests are rejected.
+
+
 - MySQL is authoritative for committed stock, quota and order status. Redis admission is provisional; Redis read projection is advisory.
 - Admission immediately records provisional reservation in command Redis. Committed outcomes update the reservation journal idempotently; avoid deducting the same reservation twice. Rejected/expired requests release only matching active reservation state once.
 - MySQL transaction includes outbox event; relay may publish more than once. Projection consumers reject older/duplicate versions, detect gaps and rebuild from authoritative snapshots. Never overwrite command inventory with a stale snapshot while admission is active. During reconciliation pause the affected activity, drain or classify pending requests and rebuild from MySQL plus valid outstanding reservations before reopening.
@@ -139,6 +154,11 @@ flowchart TD
     DB --> O[Outbox and expiry workers]
     O --> R
 ```
+
+**Purpose:** Show how the system can handle increasing traffic.
+
+**How it works:** The load balancer distributes requests across API replicas. Read caches, command Redis and worker pools can scale according to demand. MySQL stores confirmed data, while the outbox and expiry workers publish events. Capacity must be verified by load testing.
+
 
 Assume each user submits one purchase attempt and two queries over a 20-second burst; the table uses mean arrival rates, not peak instantaneous rates. Assumed illustrative total worker throughput is 10,000 orders/s in the million-user example, subject to database tests. Actual admitted events are limited by stock and rate limits.
 

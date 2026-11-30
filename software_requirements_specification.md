@@ -2,7 +2,7 @@
 ## For Online Ticket Flash Sale System
 
 Version 1.1 
-Prepared by TangtangYang  
+Prepared by TangTangYang  
 University of Debrecen
 2026-10-23
 
@@ -45,8 +45,8 @@ University of Debrecen
 
 | Name | Date | Reason For Changes | Version |
 |------|------|--------------------|---------|
-| Student | 2026-10-26 | Initial English draft based on IEEE 830 standard | 0.1 |
-| Project team | 2026-11-30 | Redis Streams selection (ADR-0002); concurrency, synchronization and recovery refinements | 1.1 |
+| TangTangYang | 2026-10-26 | Initial English draft based on IEEE 830 standard | 0.1 |
+| TangTangYang | 2026-11-30 | Redis Streams selection (ADR-0002); concurrency, synchronization and recovery refinements | 1.1 |
 
 ## 1. Introduction
 
@@ -265,6 +265,11 @@ flowchart TD
     T[Durable Expiry Scheduler] --> S
     PG[Payment Gateway] --> C
 ```
+
+**Purpose:** Show how query and purchase requests follow different paths.
+
+**How it works:** The gateway routes queries to the Redis read cache. Purchase requests reserve stock using Lua, enter Redis Streams and are processed by workers. MySQL commits the order, then events update the cache and notify the buyer.
+
 
 See [Software Architecture Design](software_architecture_design.md) for deployment, failure handling and the full traceability matrix.
 
