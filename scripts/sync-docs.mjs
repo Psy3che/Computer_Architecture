@@ -6,15 +6,18 @@ const docs = [
   ['software_architecture_design.md','architecture/design.md','Full Software Architecture Design'],
   ['ADR-0001-architectural-pattern-selection.md','adrs/01-architecture-style.md','ADR-0001 — Original Architecture Selection'],
   ['ADR-0002-message-broker-selection.md','adrs/02-message-broker.md','ADR-0002 — Redis Streams'],
+  ['ADR-0003-redis-inventory-authority.md','adrs/03-inventory-authority.md','ADR-0003 — Redis Inventory Authority'],
+  ['load_testing_plan.md','architecture/load-testing.md','Load Testing Plan'],
 ];
 const routes = Object.fromEntries(docs.map(([file, dest]) => [file, '/Computer_Architecture/' + dest.replace(/\.md$/, '') + '/']));
 // Remove any locally generated legacy defense page before building.
 await rm('src/content/docs/defense/architecture-defense.md', { force: true });
 const charts = [];
-const diagramTitles = ["CQRS Read/Write Flow","Logical Architecture","Concurrent Purchase — Last Ticket","Order Lifecycle","Deployment and Scalability"];
+const diagramTitles = ["CQRS Read/Write Flow","Logical Architecture","Concurrent Purchase — Last Ticket","Worker Lifecycle","Order Lifecycle","Data Synchronization","Deployment and Scalability"];
 for (const [source, dest, title] of docs) {
   let body = await readFile(source, 'utf8');
   body = body.replace(/^# .+\r?\n/, '');
+  if (source.startsWith('ADR-0001') || source.startsWith('ADR-0002')) body = '**Historical decision:** [ADR-0003](/Computer_Architecture/adrs/03-inventory-authority/) supersedes the inventory authority and persistence boundary. Original record retained below.\n\n' + body;
   // Starlight provides a heading-based on-page table of contents.
   if(source==='software_requirements_specification.md') body=body.replace(/## Table of Contents[\s\S]*?<!-- TOC -->\s*/, '');
   body = body.replace(/\]\(([^)#]+\.md)(#[^)]*)?\)/g,(m,file,anchor='') => routes[file] ? ']('+routes[file]+anchor+')' : m);

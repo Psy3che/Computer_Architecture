@@ -1,16 +1,13 @@
 ---
 title: Container Diagram
-description: Shows the logical containers and their synchronous and asynchronous relationships.
+description: Live Redis authority and asynchronous persistence.
 ---
-
 import LikeC4View from '../../../components/LikeC4View.astro';
-
-Shows the logical containers and their synchronous and asynchronous relationships.
 
 <LikeC4View viewId="l2_containers" />
 
-**Purpose:** Show the main internal components and how they communicate.
+**Purpose:** Show the main internal components and their communication.
 
-**How it works:** The API gateway routes queries to the read cache and purchases to the command service. Redis Lua reserves stock and Redis Streams queues requests. Workers commit orders in MySQL; the projection and notification services update data and inform buyers.
+**How it works:** The inventory router directs purchases to the Redis shard that authorizes stock and quota. Lifecycle workers progress orders in Redis. Separate workers persist events through the database router to MySQL shards, refresh read caches and notify buyers.
 
 [Full architecture design](/Computer_Architecture/architecture/design/)

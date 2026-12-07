@@ -10,3 +10,5 @@ src/content/docs/defense/
 architecture_defense_private.*
 architecture_defense.md
 src/content/docs/diagrams/flows.mdx
+src/content/docs/adrs/03-inventory-authority.md
+src/content/docs/architecture/load-testing.md

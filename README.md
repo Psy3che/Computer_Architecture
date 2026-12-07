@@ -1,28 +1,22 @@
 # Online Ticket Flash Sale System
 
-Current architecture: **EDA (broker topology) + CQRS + Redis Streams + Redis Lua + MySQL**.
+Current architecture v1.2: **EDA (broker topology) + CQRS + Redis Streams + Redis inventory authority + routed MySQL persistence**.
 
 ## Current submission documents
 
-- [Software Requirements Specification v1.1](software_requirements_specification.md)
-- [ADR-0002 — Redis Streams selection](ADR-0002-message-broker-selection.md)
-- [Software Architecture Design v1.1](software_architecture_design.md) — diagrams, concurrency, synchronization, scale, failures and SRS traceability.
+- [SRS v1.2](software_requirements_specification.md)
+- [ADR-0003 — Redis Inventory Authority and Sharded Persistence](ADR-0003-redis-inventory-authority.md)
+- [Software Architecture Design v1.2](software_architecture_design.md)
+- [Load Testing Plan](load_testing_plan.md)
 
-## Historical documents
+## Historical decisions
 
-- [ADR-0001 — original pattern selection](ADR-0001-architectural-pattern-selection.md): retained unchanged. ADR-0002 supersedes only its broker choice.
-- [Original presentation PDF](Online_Ticket_Booking_Architecture.pdf) and [PPTX](Online_Ticket_Booking_Architecture.pptx): historical Kafka-era slides; do not use as the current design without revision.
-
-The repository documents a proposed architecture, not verified implementation results. Performance targets remain subject to testing.
+- [ADR-0001](ADR-0001-architectural-pattern-selection.md) — original pattern selection.
+- [ADR-0002](ADR-0002-message-broker-selection.md) — Redis Streams selection; inventory authority and persistence boundary superseded by ADR-0003.
+- Original PDF/PPTX are historical Kafka-era slides, not the current design.
 
 ## Documentation website
 
-Astro Starlight documentation (Requirements, Architecture, Diagrams, Decision Records), inspired by the University of Debrecen GreenGrant reference site's organization. C4 diagrams are generated using LikeC4. The build synchronizes the root Markdown documents, so they remain the source of truth.
+[Project website](https://psy3che.github.io/Computer_Architecture/) · [Scalability, Synchronization and Concurrency](https://psy3che.github.io/Computer_Architecture/architecture/scalability-and-consistency/)
 
-```bash
-npm install
-npm run dev
-npm run build
-```
-
-GitHub Pages intended URL: https://psy3che.github.io/Computer_Architecture/ (requires Pages configured for GitHub Actions and successful deployment).
+Astro Starlight and LikeC4. Build using `npm install` and `npm run build`. This is a proposed architecture, not verified implementation results. The 100k read QPS, 50k event TPS and safety targets require tests.

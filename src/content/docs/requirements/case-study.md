@@ -21,8 +21,8 @@ Users authenticate, query availability, submit purchase requests, receive queue 
 
 ## Main architectural challenge
 
-Many buyers may see the same cached inventory, but only authoritative transactions may confirm reservations. Read scaling must not compromise correctness. Redis Streams replaces the original Kafka decision to reduce unnecessary technology complexity.
+Many buyers may see the same cached inventory, but only authoritative Redis shard operations may authorize reservations. Read scaling must not compromise correctness. Redis Streams replaces Kafka; ADR-0003 makes Redis the live inventory authority and MySQL the asynchronous persistence tier.
 
 ## Deliverables
 
-The [SRS](/Computer_Architecture/requirements/ticket_srs/), [architecture design](/Computer_Architecture/architecture/design/), [diagrams](/Computer_Architecture/diagrams/container/) and [decision records](/Computer_Architecture/adrs/02-message-broker/) define the proposed design. Implementation and load validation are pending.
+The [SRS](/Computer_Architecture/requirements/ticket_srs/), [architecture design](/Computer_Architecture/architecture/design/), [diagrams](/Computer_Architecture/diagrams/container/) and [decision records](/Computer_Architecture/adrs/03-inventory-authority/) define the proposed design. Implementation and load validation are pending.

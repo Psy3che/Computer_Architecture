@@ -20,9 +20,9 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 <CardGrid stagger>
   <Card title="Requirements">The SRS defines the ticketing workflow, inventory safety, quota, latency and availability targets. [Read SRS](/Computer_Architecture/requirements/ticket_srs/).</Card>
-  <Card title="Architecture">Independent read and write paths, asynchronous processing, consistency and recovery. [Read design](/Computer_Architecture/architecture/design/).</Card>
+  <Card title="Architecture">Redis inventory authority, independently scaled read/write paths, sharded MySQL persistence and recovery. [Read design](/Computer_Architecture/architecture/design/).</Card>
   <Card title="C4 diagrams">Explore the system boundary and container responsibilities. [View diagrams](/Computer_Architecture/diagrams/system-context/).</Card>
-  <Card title="Decision records">Follow the architecture history, from the original decision to Redis Streams. [Read ADR-0002](/Computer_Architecture/adrs/02-message-broker/).</Card>
+  <Card title="Decision records">Follow the architecture history, from the original decision to Redis inventory authority. [Read ADR-0003](/Computer_Architecture/adrs/03-inventory-authority/).</Card>
 </CardGrid>
 
 ## Design targets
@@ -33,4 +33,4 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 These are SRS targets, not benchmark results.
 
-**University of Debrecen · Software Architecture course · Version 1.1**
+**University of Debrecen · Software Architecture course · Version 1.2**

@@ -1,212 +1,263 @@
 # Online Ticket Flash Sale System — Software Architecture Design
 
-**Version:** 1.1 | **Status:** Proposed design, not an implemented or benchmarked system  
-**Baseline:** [SRS v1.1](software_requirements_specification.md), [ADR-0001](ADR-0001-architectural-pattern-selection.md), [ADR-0002](ADR-0002-message-broker-selection.md).
+**Version:** 1.2 | **Status:** Proposed design; implementation and benchmarks pending  
+**Baseline:** [SRS v1.2](software_requirements_specification.md), [ADR-0001](ADR-0001-architectural-pattern-selection.md), [ADR-0002](ADR-0002-message-broker-selection.md), [ADR-0003](ADR-0003-redis-inventory-authority.md).
 
 ## 1. Architecture drivers and scope
 
-Support browsing, eligibility, purchase, payment, expiration, ticket issuance and status notification. The critical drivers are no overselling, two-ticket quota, burst absorption, independent scalability and recoverability. Safety takes priority over admission availability when state is uncertain.
+Support browsing, eligibility, purchases, payment, expiration, ticket issuance and status notification. Protect stock and quota while absorbing burst traffic. Review feedback motivates moving final inventory authorization off MySQL, defining worker recovery and routing persistence writes across database shards.
 
-## 2. Pattern identification
+## 2. Patterns and responsibilities
 
-| Pattern | Role | Application |
-|---|---|---|
-| Event-Driven Architecture (primary) | Decouple asynchronous business processing | Redis Streams; processors publish outcome events |
-| Broker topology (EDA variant) | Route events without central workflow mediator | Purchase, payment, expiry, projection and notification channels |
-| CQRS | Separate query and mutation models | Query Service + read projection vs Command Service + authoritative transactions |
-| Producer–Consumer / queue-based load leveling | Buffer bursts and control work rate | Streams and worker pools |
-| Cache-aside | Reduce database query traffic | Pre-warmed Redis projection, bounded cache miss refill |
-| Transactional Outbox | Reliable publication of committed changes | MySQL outbox row in same transaction, relay retries |
-| Idempotent Consumer | Duplicate-safe processing | Unique request/event IDs and conditional transitions |
+| Pattern | Role |
+| --- | --- |
+| EDA (broker topology) | Redis Streams decouples lifecycle, persistence, projection and notification |
+| CQRS | Advisory read model separate from authoritative Redis command model |
+| Producer–consumer / queue-based load leveling | Bounded asynchronous work |
+| Cache-aside | Preheated read caches and bounded authoritative snapshot refill |
+| Atomic state transition and event journal | Same-slot Lua mutation and stream append; partial-error reconciliation |
+| Idempotent consumer | Stable request/event/payment IDs and version checks |
+| Sharding and routing | Disjoint inventory buckets, stable database ownership |
 
-EDA and CQRS are architectural decisions, whereas Redis Streams is a technology and the remaining mechanisms support the architecture. A full microservices decomposition is not required: these logical components may initially run in a modular application plus workers.
+EDA and CQRS remain the architectural patterns. Redis Streams is a technology. The previous MySQL outbox is no longer the origin of inventory events; same-slot Redis journal and stream are the source. MySQL may use a local outbox for its own archival operations only.
 
 ## 3. Logical view
 
 ```mermaid
-flowchart LR
-    U[Users] --> CDN[CDN]
-    CDN --> G[API gateway: JWT, CAPTCHA, limits]
-    G -->|GET| Q[Query API]
-    Q --> RC[(Read Redis and local cache)]
-    Q -. Bounded refill .-> DB[(MySQL authoritative)]
-    G -->|POST| C[Command API]
-    C --> A[Lua Admission]
-    subgraph CR[Protected command Redis]
-        A --> R[(Stock, quota, request journal)]
-        A --> S[(Redis Streams)]
-    end
-    S --> W[Order workers / Conflict Manager]
-    W --> DB
-    PG[Payment provider] --> H[Verified webhook handler]
-    H --> S
-    T[Expiry scheduler] --> S
-    T -. Scan due orders .-> DB
-    DB --> O[Outbox relay]
-    O --> S
-    S --> P[Projection processor]
-    P --> RC
-    P --> R
-    S --> N[Notification processor]
-    N --> U
-    S --> DL[(Dead-letter stream)]
+flowchart TD
+ U[Users] --> G[CDN and API Gateway]
+ G -->|GET| Q[Query API]
+ Q --> RC[(Read Redis and Local Cache)]
+ Q -. Bounded snapshot refill .-> R[Inventory Router]
+ G -->|POST| R
+ F[Shard Ownership and Recovery Control] -. Fence and enable .-> A
+ R --> A
+ subgraph CMD[Protected Redis Inventory Shard]
+ A[Lua Authorization and State Transition] --> I[(Stock, Quota, Orders, Journal)]
+ A --> S[(Redis Streams)]
+ end
+ S --> L[Order Lifecycle Workers]
+ L --> A
+ PG[Payment Provider] --> H[Verified Webhook Handler]
+ H --> R
+ T[Expiry Scheduler] --> R
+ S --> P[Persistence Workers]
+ P --> DR[Database Router]
+ DR --> DB[(MySQL Shards)]
+ S --> V[Projection Workers]
+ V --> RC
+ S --> N[Notification and Ticket Workers]
+ N --> U
+ P -. Durable quarantine .-> DL[(Dead Letter Records)]
+ DB -. Offline recovery evidence .-> F
 ```
 
-**Purpose:** Show how the main components work together.
+**Purpose:** Show the new inventory authorization and persistence boundaries.
 
-**How it works:** The gateway separates reads and purchases. Redis checks stock and queues accepted requests. Workers create orders in MySQL. The outbox and projection processor synchronize data; payment, expiry and notification components handle the remaining workflow.
+**How it works:** The router selects a Redis inventory shard. Lua authorizes stock and records an event. Independent workers progress orders, archive events to routed MySQL shards, refresh read caches and notify buyers.
 
-
-Solid edges show normal communication; dotted edges are bounded refill or recovery. A webhook is acknowledged only after durable acceptance; the provider is retried/reconciled if acceptance fails. Gateway and workers export queue lag, memory, latency, error and inventory metrics.
-
-## 4. Component responsibilities and contracts
-
+ 
 | Component | Responsibility |
-|---|---|
-| API gateway | TLS 1.3, JWT, dynamic token, per-user/IP limit, CAPTCHA, admission control |
-| Query API | Event list, approximate availability, order status; projection age and status polling |
-| Command API | Validate request ID, activity, quantity; return 202 only after safe admission, not confirmed order |
-| Redis Lua admission | Isolated stock/quota check, reserve, journal and XADD; no authoritative sale |
-| Redis Streams | Durable-configured buffered communication, consumer groups, pending recovery |
-| Order worker / Conflict Manager | Conditional MySQL inventory/quota updates, unique IDs, order state transitions |
-| MySQL | Authoritative stock, quota, orders, processed IDs, payment receipts and outbox |
-| Expiry scheduler | Scan indexed due pending orders; emit retryable timeout events |
-| Projection processor | Apply monotonic versions, reconcile command reservations and update read model |
-| Notification processor | WebSocket notifications; GET status fallback |
-| Audit/monitoring | Structured events, trace ID, queue lag, errors, safe recovery alerts |
+| --- | --- |
+| API Gateway | JWT, sale token, CAPTCHA, rate limits, TLS |
+| Query API | Cached availability, event and status lookup; stale indication |
+| Inventory Router | Fixed user/activity bucket mapping and active ownership epoch |
+| Redis inventory shard | Authoritative stock, quota, request journal, order states, versioned stream |
+| Lifecycle worker | Consume authorization event and create pending order in Redis |
+| Payment webhook / expiry scheduler | Verify payments and submit conditional state transitions to the owning shard |
+| Persistence worker / DB router | Durable idempotent append and snapshot write to MySQL owner shard |
+| Projection worker | Update advisory cache from versioned authorized events |
+| Notification and ticket worker | Idempotent notification/issuance after durable state transition |
+| Recovery control | Freeze, fence, reconcile and explicitly reopen verified inventory only |
 
-API examples: GET /events/{id}; GET /events/{id}/availability; POST /purchases (requestId, activityId, quantity); GET /purchases/{requestId}; POST /payments/webhook (verified signature). Events contain eventId, requestId, activityId, orderId when assigned, eventType, quantity, aggregateVersion, occurredAt and schemaVersion. Never include raw payment credentials.
+API contracts: GET /events/{id}/availability; POST /purchases (requestId, activityId, quantity); GET /purchases/{requestId}; POST /payments/webhook (verified signature). Events contain eventId, requestId, activityId, bucketId, epoch, orderId, eventType, quantity, version, occurredAt and schemaVersion. Never include raw payment credentials.
 
-## 5. Concurrency and queue management
+## 4. Inventory allocation, ownership and authorization
 
-### Last-ticket example
+Before sale opening, allocate disjoint ticket budgets to buckets. For example, 10,000 tickets across four buckets means 2,500 each, not 10,000 copies. Route a verified user/activity pair deterministically to one fixed bucket for the sale epoch. Its stock, quota, request journal, order and stream keys share a Redis hash tag. Do not redirect a sold-out user to another bucket, since that could bypass the quota. Rebalance only after freezing affected buckets, fencing prior owners and proving stock and quota accounting.
+
+Within a bucket: available + active reserved + paid = allocated stock, all nonnegative. Across an event, allocated budgets sum to total configured stock. For each user/activity, active reserved + paid <= 2. Active includes Queueing and PendingPayment. Lua checks current epoch, eligibility, request ID, stock, quota and capacity before updating and appending an event. Lua isolates the operation but does not roll back earlier writes on runtime error: prevalidate keys/types, record intent, classify uncertain outcomes and reconcile. The SQL archive does not repeat the stock authorization.
+
+Use protected Redis AOF, replicas and noeviction. A bounded same-connection durability check (e.g. WAITAOF on 7.2+) follows Lua, outside the script. Return 202 only after configured confirmation; otherwise return recoverable uncertainty. Consumers must not act on visible-but-unconfirmed entries: verify active epoch and a durability barrier covering the entry before progressing state or emitting external effects. A barrier write on the same primary followed by WAITAOF can cover a batch of earlier writes. This is a risk reduction, not a strong-consistency guarantee.
+
+## 5. Concurrency and worker lifecycle
+
+### Last ticket
 
 ```mermaid
 sequenceDiagram
-    participant A as Buyer A
-    participant B as Buyer B
-    participant R as Redis admission + Stream
-    participant W as Worker
-    participant D as MySQL
-    A->>R: Purchase request A (1 ticket)
-    B->>R: Purchase request B (1 ticket)
-    R->>R: A reserves last unit, journals and appends event
-    R-->>A: 202 Queueing after durability check
-    R-->>B: Sold out (provisional availability)
-    W->>R: XREADGROUP
-    W->>D: Conditional stock/quota update + order + outbox
-    D-->>W: Commit
-    W->>R: XACK
+ participant A as Buyer A
+ participant B as Buyer B
+ participant R as Redis Inventory Shard
+ participant L as Lifecycle Worker
+ participant P as Persistence Worker
+ participant D as MySQL Shard
+ A->>R: Purchase 1 ticket
+ B->>R: Purchase 1 ticket
+ R->>R: Lua authorizes A and records event
+ R-->>A: 202 Queueing after durability check
+ R-->>B: Sold out
+ L->>R: XREADGROUP
+ L->>R: Create pending order atomically and emit event
+ R-->>L: Transition confirmed after durability check
+ L->>R: XACK lifecycle group
+ P->>R: XREADGROUP persistence group
+ P->>D: Idempotent event and order snapshot write
+ D-->>P: Commit
+ P->>R: XACK persistence group
 ```
 
-**Purpose:** Show how two buyers compete for the last ticket without overselling.
+**Purpose:** Show how two buyers compete for the final ticket and how the independent worker groups acknowledge work.
 
-**How it works:** Redis Lua reserves the ticket for A and rejects B because no provisional stock remains. A receives a queueing response, not a confirmed order. The worker reads the event (XREADGROUP), commits the order and stock/quota changes in MySQL, then acknowledges the message (XACK).
+**How it works:** Redis authorizes one reservation and rejects the other. The lifecycle worker creates a payable order in Redis. The persistence worker archives events in MySQL and acknowledges only after commit; MySQL never decides whether stock was available.
 
 
-Lua isolates admission operations. Validate all keys and types before mutation; errors do not roll back earlier writes. Record request intent, reconcile partial operations and use the same request ID after a timeout. Stock and quota keys plus stream use a shared activity hash tag. No global FIFO guarantee: consumer groups distribute work and completion can be reordered. If a business rule requires strict fairness, define an admission sequence and single ordered processor per inventory bucket or explicitly accept bounded fairness trade-offs.
+The persistence group consumes both authorization and later state events, even if delivery order differs. The diagram shows one representative archive write. A repeated request returns the existing result. A repeated event cannot deduct inventory again.
 
-### Authoritative transaction and invariants
+### Worker lifecycle
 
-For each inventory bucket: available + active reserved + paid = total configured units, all nonnegative. For each user/activity: active reserved + paid <= 2. MySQL locks relevant rows in consistent order or performs conditional updates; inserts a unique request ID and order, updates stock/quota and writes an outbox row in one transaction. If insufficient stock or quota, record a rejection outcome and release only the matching provisional reservation. Repeated delivery reads the existing outcome; no repeated deduction. Database constraints and transactions, not the queue alone, enforce these rules.
+```mermaid
+flowchart TD
+ A[Worker Starts] --> B[Ensure Consumer Group Exists]
+ B --> C[Register Unique Consumer ID]
+ C --> D[Bounded XREADGROUP on dedicated connection]
+ D --> E{Message received?}
+ E -->|No or timeout| F[Check Pending and XAUTOCLAIM]
+ F --> G{Recovered message?}
+ G -->|No| D
+ G -->|Yes| H[Verify epoch and durability]
+ E -->|Yes| H
+ H --> I[Process idempotently with operation deadline]
+ I --> J{Durable result recorded?}
+ J -->|Yes| K[XACK this group]
+ K --> D
+ J -->|No| L[Bounded retry and backoff]
+ L --> M{Retry exhausted?}
+ M -->|No| I
+ M -->|Yes| N[Durable quarantine and alert]
+ N --> O{Quarantine confirmed?}
+ O -->|Yes| K
+ O -->|No| P[Leave pending and pause affected work]
+ P --> F
+```
 
-### Queue policy
+**Purpose:** Show worker registration, bounded consumption, acknowledgement and pending recovery.
 
-Consumer group per business purpose; XREADGROUP for new entries; XACK after successful commit; XAUTOCLAIM after a timeout longer than normal processing. Retry transient errors with bounded backoff; persistent failures go to a dead-letter stream with diagnostic metadata and a recoverable request record. Retain all unprocessed entries for every required group; trim only after safe processing/retention checks. Monitor stream lag, oldest pending age, retry count, and memory; reject admission before exceeding configured safe limits. No unbounded queue.
+**How it works:** Workers register in their consumer group, read with a finite timeout, reclaim idle pending entries and apply idempotent operations. They acknowledge only a durable outcome; exhausted failures are quarantined and unresolved obligations remain tracked.
+
+
+Create each required consumer group before traffic (XGROUP CREATE with starting ID 0 for existing retained history, handle BUSYGROUP), register unique workers with XGROUP CREATECONSUMER. Use XREADGROUP GROUP ... COUNT ... BLOCK 2000 STREAMS ... > on a dedicated connection; 2 seconds is an illustrative read timeout, not a processing deadline. Schedule XPENDING/XAUTOCLAIM independently of new messages, with a claim threshold above normal processing time and a cursor scan; use bounded SQL/Redis operation deadlines, health checks, retry backoff and circuit breakers. Do not use NOACK. Per-group XACK follows the durable state transition, SQL commit or durable quarantine record; do not discard an unresolved reservation. Retention and trimming depend on all required groups and recovery checkpoints, not merely stream length. Global FIFO completion is not guaranteed.
 
 ## 6. Synchronization and lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Queueing
-    Queueing --> Rejected
-    Queueing --> PendingPayment: MySQL order commit
-    PendingPayment --> Paid: verified payment
-    PendingPayment --> Expired: deadline and no accepted payment
-    Paid --> TicketIssued
-    Expired --> [*]
-    Rejected --> [*]
-    TicketIssued --> [*]
+ [*] --> Queueing: Redis authorizes reservation
+ [*] --> Rejected: Ineligible or sold out
+ Queueing --> PendingPayment: Lifecycle worker creates order in Redis
+ Queueing --> Rejected: Controlled cancellation and release
+ PendingPayment --> Paid: Verified payment accepted before deadline
+ PendingPayment --> Expired: Deadline reached and unpaid
+ Paid --> TicketIssued: Idempotent issuance
+ Rejected --> [*]
+ Expired --> [*]
+ TicketIssued --> [*]
 ```
 
-**Purpose:** Show how an order changes state from queueing to completion.
+**Purpose:** Show order states and which operations change them.
 
-**How it works:** An accepted request becomes a pending payment order after MySQL commits. Verified payment leads to ticket issuance. If the payment deadline passes first, the order expires and inventory is released. Invalid requests are rejected.
+**How it works:** Redis authorization creates Queueing. A lifecycle worker creates a PendingPayment order and starts the 15-minute deadline. Verified payment or expiry wins a conditional Redis transition. Ticket issuance and stock release are idempotent.
 
 
-- MySQL is authoritative for committed stock, quota and order status. Redis admission is provisional; Redis read projection is advisory.
-- Admission immediately records provisional reservation in command Redis. Committed outcomes update the reservation journal idempotently; avoid deducting the same reservation twice. Rejected/expired requests release only matching active reservation state once.
-- MySQL transaction includes outbox event; relay may publish more than once. Projection consumers reject older/duplicate versions, detect gaps and rebuild from authoritative snapshots. Never overwrite command inventory with a stale snapshot while admission is active. During reconciliation pause the affected activity, drain or classify pending requests and rebuild from MySQL plus valid outstanding reservations before reopening.
-- Payment window begins at committed order creation; use server/database time. Payment and timeout use conditional state transitions on the same row. Verified payment accepted before the deadline wins if committed before expiration; delayed captured payments for expired orders are reconciled/refunded, never resurrected without stock validation. Define exact payment acceptance policy with stakeholders.
-- The scheduler scans MySQL for due pending orders (a Redis sorted set is an optional accelerator); repeated expiry messages are harmless. Release inventory and quota exactly once in MySQL; emit outbox event. Ticket issuance and notification are idempotent.
-- Healthy-load projection lag target is <=3 seconds (NFR-QUA-2); outages can violate it, so report degraded/stale reads and measure recovery time.
+```mermaid
+flowchart TD
+ A[Redis Lua: stock 100 to 99] --> S[(Versioned Redis Stream)]
+ S --> C[Projection Worker]
+ C --> R[(Read Cache: 99)]
+ S --> P[Persistence Worker]
+ P --> DB[Database Router]
+ DB --> D[(MySQL Shard: event and snapshot)]
+ D --> ACK[XACK after commit]
+```
+
+**Purpose:** Show how one authoritative inventory change reaches both the read cache and persistent storage.
+
+**How it works:** Redis commits the live change and emits a versioned event. Independent consumers update the cache and archive to MySQL; persistence acknowledges after SQL commit.
+
+
+MySQL keeps event history and versioned snapshots, not a competing live stock counter. Persist events by unique event ID and update latest snapshots only for newer versions. Track gaps and replay; do not mark a checkpoint complete past missing events. Read projections reject stale versions, aggregate bucket snapshots without claiming globally atomic reads, and rebuild from verified Redis authority when needed. The healthy-load projection target is three seconds (NFR-QUA-2).
+
+Use server time for the 15-minute window starting at Redis pending order creation. Durable per-shard deadline indexes plus periodic scans schedule expiry; Queueing reservations also need controlled cancellation/recovery if processing stalls. Payment and expiry use conditional Lua on the same order key; payment receipts and issuance use stable IDs. Late captured payments for expired orders are refunded/reconciled, not resurrected. Never release inventory twice.
 
 ## 7. Deployment and scale
 
 ```mermaid
 flowchart TD
-    C[Clients] --> LB[CDN and load balancer]
-    LB --> A[Stateless API replicas]
-    A --> RC[(Read cache replicas)]
-    A --> R[(Command Redis primary / replicas or cluster)]
-    R --> W[Scalable worker pool]
-    W --> DB[(MySQL primary / replica)]
-    DB --> O[Outbox and expiry workers]
-    O --> R
+ U[Clients] --> LB[CDN and Load Balancer]
+ LB --> Q[Query API Replicas]
+ LB --> C[Command API Replicas]
+ Q --> RC[(Read Cache Tier)]
+ C --> R[Deterministic Inventory Router]
+ R --> S1[(Redis Shard A: stock and stream)]
+ R --> S2[(Redis Shard B: stock and stream)]
+ R --> SN[(Redis Shard N: stock and stream)]
+ S1 --> W[Worker Pools]
+ S2 --> W
+ SN --> W
+ W --> DR[Database Router]
+ DR --> D1[(MySQL Shard A)]
+ DR --> D2[(MySQL Shard B)]
+ DR --> DN[(MySQL Shard N)]
 ```
 
-**Purpose:** Show how the system can handle increasing traffic.
+**Purpose:** Show independent scaling of Redis authorization and MySQL persistence.
 
-**How it works:** The load balancer distributes requests across API replicas. Read caches, command Redis and worker pools can scale according to demand. MySQL stores confirmed data, while the outbox and expiry workers publish events. Capacity must be verified by load testing.
+**How it works:** The gateway distributes requests to stateless APIs. A deterministic router selects an inventory shard; worker pools persist events through a database router into independent MySQL shards.
 
 
-Assume each user submits one purchase attempt and two queries over a 20-second burst; the table uses mean arrival rates, not peak instantaneous rates. Assumed illustrative total worker throughput is 10,000 orders/s in the million-user example, subject to database tests. Actual admitted events are limited by stock and rate limits.
+Assume one purchase attempt and two queries per user over twenty seconds; rates are averages, not measured throughput.
 
-| Users | Purchase attempts/s | Reads/s | Deployment approach |
-|---:|---:|---:|---|
-| 1,000 | 50 | 100 | Single API deployment, one command Redis and MySQL; small worker pool; suitable for prototype only |
-| 10,000 | 500 | 1,000 | API replicas, primary/replica Redis, more workers, load balancer, independent query cache |
-| 1,000,000 | 50,000 | 100,000 | Clustered Redis, activity/bucket streams, API and worker replicas, protected MySQL capacity, waiting room/backpressure |
+| Users | Purchase attempts/s | Reads/s | Deployment |
+| ---: | ---: | ---: | --- |
+| 1,000 | 50 | 100 | Small API deployment, one protected command shard, separate cache, small lifecycle/persistence pools |
+| 10,000 | 500 | 1,000 | API replicas, Redis replicas and multiple workers; add independent buckets and DB shards as measured |
+| 1,000,000 | 50,000 | 100,000 | Partitioned Redis authority and streams, independent API/worker pools, routed MySQL shards, waiting room and bounded admission |
 
-At 1 million users, if every attempt were admitted, 50,000 arrivals/s minus 10,000 completions/s gives 800,000 queued events after 20 seconds and 80 seconds to drain after arrivals cease. This is a conservative hypothetical upper bound, not a prediction for limited inventory. If only 20,000 one-ticket orders can be admitted, purchase messages are bounded by available stock before releases, though rejected attempts still cost CPU. Size memory using measured serialized event + Redis overhead, journal and pending metadata, replicas and headroom. Cap admission rather than let memory exhaust.
+Do not equate attempted purchases with admitted events or SQL writes. Each order generates multiple state events. Illustrative arithmetic only: if 50,000 purchase events/s arrive for 20 s and a downstream stage drains 10,000/s, backlog grows by 800,000 and drains in 80 s without new arrivals. This ignores additional events and assumes high stock; production cap may reject earlier. Size memory from measured event bytes, metadata, versions, pending entries, retention and replication.
 
-Scale API/query replicas by CPU, latency and request rate; scale worker replicas using stream lag and oldest pending age, with DB saturation as an upper limit. Prewarm and rate-limit hot events; shard by activity. A single popular activity cannot be split arbitrarily: partition disjoint inventory buckets, allocate a fixed stock budget to each and keep global user quota enforcement transactional in MySQL. Do not claim linear scaling of a hot key. Reassess feasibility after benchmarks.
+Route database writes by bucket/order ownership (stable mapping, no dual-write migration without a fenced protocol). Use bounded connections, per-shard concurrency, small transaction batches and lag/CPU/latency monitoring. Scale lifecycle and persistence pools separately; increase workers only while their downstream capacity permits. Use read replicas for archival/reporting, never live authorization. Enforce queue/memory/oldest-age limits and admission backpressure. Sharding does not eliminate single hot bucket limits.
 
-## 8. Failure handling
+## 8. Failure, durability and inventory authenticity
 
-| Failure | Response | Safety rationale |
-|---|---|---|
-| Worker crashes before commit | Reclaim stale pending message | No committed order; retry |
-| Worker crashes after commit before XACK | Replay, find existing request outcome | No duplicate inventory change |
-| Redis script/network uncertainty | Lookup request journal; reconcile, fail closed if ambiguous | No blind repeated reservation |
-| Command Redis failover/loss | Pause affected admission, restore AOF/replicas, reconcile DB and surviving journal/stream | No oversell; uncommitted accepted requests may require status recovery |
-| Database outage | Bounded stream buffering; stop admissions at capacity threshold | Prevent unbounded loss; no false confirmation |
-| Projection outage | Retry durable events; version checks, rebuild and mark stale | Read staleness cannot authorize purchase |
-| Payment timeout race | Atomic order transition and refund/reconcile late capture | No double release or late resurrection |
-| WebSocket failure | Poll durable status | Notification is not authoritative |
-| Poison message | Dead-letter, alert and reconcile reservation | Preserve evidence, avoid indefinite blockage |
+| Failure | Response |
+| --- | --- |
+| Worker crashes before durable result | Reclaim stale pending message and retry |
+| Worker crashes after result before XACK | Replay idempotently; no duplicate mutation or archive |
+| Redis uncertain script or network outcome | Lookup original request journal; freeze if ambiguous |
+| Redis ownership change or failover | Disable routing, fence previous writer, verify journal and checkpoint completeness before explicit reopen |
+| Missing authorization history | Quarantine entire affected allocation or provably bounded uncertain units; never sell them based on stale SQL |
+| MySQL shard outage | Buffer within safe limits, apply backpressure; isolate affected persistence shard |
+| Projection lag | Mark stale, retry or rebuild from authoritative versions |
+| Payment and expiry race | Same-slot conditional transition; late capture refund/reconciliation |
+| Poison event | Durable quarantine, alert and reconcile; do not lose obligation |
 
-Use command Redis noeviction, persistent AOF and replication; choose fsync/WAITAOF policy based on RPO and latency. Replication is asynchronous and failover can lose acknowledged writes; absolute accepted-message durability is not claimed. Define RPO/RTO and test recovery. Availability target 99.99% requires redundant production components and a defined measurement window; prototype cannot claim it.
+Redis replication is asynchronous; AOF and WAITAOF reduce loss risk but are not consensus. A new primary must not automatically become an authorized seller. A durable ownership/epoch control plane disables routing, prevents direct unauthorized access and proves the old writer fenced before enabling a new writer. If a network partition prevents fencing or complete recovery, stop affected sales. Restore from trusted allocation manifest, complete Redis journal/stream and MySQL event/checkpoint evidence. Never assume a lagging SQL snapshot contains all accepted purchases. Verify every outstanding reservation, paid ticket, request ID, quota and version. If evidence is incomplete, quarantine and resolve with operators; availability is sacrificed rather than risking overselling. Define and test fencing, RPO/RTO and durability before production; consider consensus-backed storage if the required fault model cannot be met.
 
-## 9. SRS traceability and verification
+## 9. SRS traceability
 
 | SRS requirement | Design realization | Acceptance test |
-|---|---|---|
-| FR-1.1–1.4, NFR-SEC-1/2 | Gateway JWT/token/CAPTCHA, TLS, two requests/s per endpoint | Invalid credentials, token and rate-limit tests |
-| FR-2.1–2.3 | Preheated read projection, Bloom filter, local cache | Cache hits, invalid keys, hot-key load |
-| FR-2.4, NFR-QUA-2 | Durable versioned projection/outbox | Duplicate/out-of-order updates; healthy lag <=3 s |
-| FR-3.1–3.2 | Lua admission + XADD + journal | Concurrent last ticket, script failure and retry |
-| FR-3.3, NFR-PER-2 | 202 after configured acceptance confirmation | P99 <50 ms under defined workload |
-| FR-3.4–3.5, BR-1, NFR-SAF-1 | Consumer groups, conditional SQL, unique request ID and quota | Duplicate deliveries; sum(active+paid)<=stock; per-user<=2 |
-| FR-3.6 | Notification + polling | Disconnect and reconnect |
-| FR-4.1–4.4, BR-2 | DB expiry scheduler, state transitions and outbox | 15-minute deadline, concurrent payment/timeout, duplicate timeout |
-| NFR-PER-1/3 | CQRS, partitioned Streams, autoscaled workers | 100k reads/s, 50k event ingestions/s (separate high-stock workload); overload test |
-| NFR-SAF-2, NFR-QUA-1 | Bounded buffering, redundancy, fail-closed reconciliation | Kill Redis/DB/worker; measure recovery and availability |
-| NFR-QUA-3 | Versioned contracts and modular processors | Change a consumer without changing producer contract |
-| Section 6 GDPR | Data minimization, encryption, access/audit controls | Access-control and retention review |
+| --- | --- | --- |
+| FR-1.1–1.4, NFR-SEC-1/2 | Gateway security and abuse controls | Invalid identity/token, throttling |
+| FR-2.1–2.4, NFR-QUA-2 | Separate read cache, versioned projections | Hot-key load, duplicate/reordered events, lag <=3 s |
+| FR-3.1–3.3, NFR-PER-2 | Same-slot authority, stable IDs, bounded durability | Last ticket, uncertainty, P99 <50 ms |
+| FR-3.4–3.5, BR-1, NFR-SAF-1 | Worker groups, idempotency, fixed quota routing | Replay, cross-route quota, invariant checks |
+| FR-3.6 | Notification and polling | Disconnect recovery |
+| FR-4.1–4.4, BR-2 | Redis order state/deadline and conditional transitions | Payment/expiry race and duplicate release |
+| NFR-PER-1/3 | CQRS, sharded authority/persistence, autoscaling | 100k reads/s and 50k accepted event ingestions/s high-stock test |
+| NFR-SAF-2, NFR-QUA-1 | Bounded buffer, fencing, recovery | Fault injection and availability measurement |
+| NFR-QUA-3 | Versioned contracts and modular consumers | Contract compatibility |
+| Section 6 | Access control, minimization, encryption | Security and retention review |
 
-All tests are proposed. Record hardware, Redis durability settings, payload size, inventory, burst duration, throughput, P99, lag, recovery and invariant violations. No performance numbers in this report represent completed tests.
+## 10. Validation and trade-offs
 
-## 10. Trade-offs
-
-We accept asynchronous processing, eventual consistency, more recovery logic and constrained hot-key scalability for low-latency admission and independent scaling. Redis Streams reduces infrastructure diversity versus Kafka; if benchmarks fail, revisit ADR-0002 instead of claiming requirements are met. Preserve architecture history.
+See [Load Testing Plan](load_testing_plan.md). No measured performance is claimed. Redis authority removes the per-order SQL inventory gate but increases correctness and recovery responsibilities. Sharding may create stranded stock. The design accepts asynchronous archival, bounded admission and temporary unavailability under uncertainty to protect the inventory invariant.

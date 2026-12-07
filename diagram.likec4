@@ -6,92 +6,66 @@ specification {
   element queue
 }
 model {
-  buyer = person 'Ticket Buyer' {
-      description 'Browses events, purchases tickets and tracks orders.'
-    }
-  admin = person 'Administrator' {
-      description 'Configures flash sales, prices and inventory.'
-    }
-  operator = person 'System Operator' {
-      description 'Monitors capacity, queues and recovery.'
-    }
-  payment = softwareSystem 'Payment Gateway' {
-      description 'External payment processing and verified webhooks.'
-    }
+  buyer = person 'Ticket Buyer'
+  admin = person 'Administrator'
+  operator = person 'System Operator'
+  payment = softwareSystem 'Payment Gateway'
   ticket = softwareSystem 'Online Ticket Flash Sale System' {
-    description 'High-concurrency ticket sales using EDA and CQRS.'
-    client = container 'Web / Mobile Client' {
-      technology 'HTTPS'
+    description 'EDA and CQRS with Redis inventory authority and asynchronous MySQL persistence.'
+    client = container 'Web / Mobile Client'
+    gateway = container 'API Gateway'
+    query = container 'Query Service'
+    router = container 'Inventory Router' {
+      description 'Stable user and activity bucket routing; verifies ownership epoch.'
     }
-    gateway = container 'API Gateway' {
-      description 'JWT, CAPTCHA, rate limiting, routing.'
+    cache = database 'Redis Read Cache'
+    authority = database 'Redis Inventory Authority' {
+      description 'Sharded stock, quota, order states and request journal; same-slot Lua.'
     }
-    query = container 'Query Service' {
-      description 'Read-side API and status lookup.'
+    stream = queue 'Redis Streams' {
+      description 'Same-slot versioned event channels.'
     }
-    command = container 'Command Service' {
-      description 'Validation and Lua admission.'
-    }
-    readCache = database 'Redis Read Cache' {
-      technology 'Redis'
-    }
-    admission = database 'Redis Admission State'
-    {
-      description 'Provisional inventory, quota and request journal.'
-      technology 'Redis Lua'
-    }
-    stream = queue 'Redis Streams'
-    {
-      description 'Bounded asynchronous event channels.'
-      technology 'Redis Streams'
-    }
-    workers = container 'Order Workers / Conflict Manager' {
-      description 'Idempotent SQL transactions and payment/expiry transitions.'
-    }
-    db = database 'MySQL'
-    {
-      description 'Authoritative orders, stock, quotas and outbox.'
-      technology 'MySQL 8'
-    }
-    relay = container 'Outbox Relay / Expiry Scheduler' {
-      description 'Publishes committed events and due order timeouts.'
-    }
-    projection = container 'Projection Processor' {
-      description 'Applies versioned events and reconciles provisional stock.'
-    }
-    notification = container 'Notification Service' {
-      technology 'WebSocket / polling'
-    }
-    client -> gateway 'HTTPS requests'
+    lifecycle = container 'Lifecycle Workers'
+    persistence = container 'Persistence Workers'
+    dbrouter = container 'Database Router'
+    mysql = database 'MySQL Persistence Shards'
+    projection = container 'Projection Workers'
+    notification = container 'Notification and Ticket Workers'
+    expiry = container 'Expiry Scheduler'
+    control = container 'Ownership and Recovery Control'
+    client -> gateway 'HTTPS'
     gateway -> query 'Query'
-    gateway -> command 'Command'
-    query -> readCache 'Reads projection'
-    query -> db 'Bounded cache refill'
-    command -> admission 'Atomic provisional reservation'
-    command -> stream 'Same-slot Lua XADD'
-    stream -> workers 'Consumer group delivery'
-    workers -> db 'Stock and order transaction'
-    relay -> db 'Read outbox and due orders'
-    relay -> stream 'Publish events'
+    gateway -> router 'Purchase and command'
+    query -> cache 'Read projection'
+    query -> router 'Bounded snapshot refill'
+    router -> authority 'Authorize with Lua'
+    authority -> stream 'Record versioned event'
+    stream -> lifecycle 'Reservation events'
+    lifecycle -> router 'Create order and change state'
+    stream -> persistence 'Archive events'
+    persistence -> dbrouter 'Route idempotent writes'
+    dbrouter -> mysql 'Persist events and snapshots'
     stream -> projection 'Versioned changes'
-    projection -> readCache 'Update read model'
-    projection -> admission 'Reconcile reservation'
-    stream -> notification 'Order outcome events'
-    notification -> client 'Status notification'
+    projection -> cache 'Refresh read model'
+    stream -> notification 'Durable outcomes'
+    notification -> client 'Status and tickets'
+    expiry -> router 'Conditional expiry'
+    control -> router 'Fence and enable ownership'
+    mysql -> control 'Offline recovery evidence'
   }
   buyer -> ticket.client 'Uses'
-  admin -> ticket.gateway 'Configures sale'
-  operator -> ticket 'Operates and monitors'
-  payment -> ticket.command 'Verified payment webhook'
-  ticket.command -> payment 'Payment integration'
+  admin -> ticket.gateway 'Configures sales'
+  operator -> ticket.control 'Operates and monitors'
+  payment -> ticket.router 'Verified payment callback'
+  ticket.router -> payment 'Payment integration'
 }
 views {
   view l1_context {
-    title 'Ticket Flash Sale — System Context'
+    title 'Ticket Flash Sale - System Context'
     include *
   }
   view l2_containers of ticket {
-    title 'Ticket Flash Sale — Container Diagram'
+    title 'Ticket Flash Sale - Container Diagram v1.2'
     include *
     include buyer
     include admin
